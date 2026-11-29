@@ -10,7 +10,7 @@ class Transport:
   if url.endswith('/health'):return 200,json.dumps({'project_id':'salmcnhexlftrgtiryyo','protocol':'company-publication-v1'}).encode()
   if '/rpc/' in url:
    name=url.rsplit('/',1)[-1];p=json.loads(data)
-   if name=='company_publish_worker_claim':return 200,json.dumps({'id':str(uuid.uuid4()),'company_id':company,'slug':'synthetic','snapshot':snapshot,'run_id':p['p_run']}).encode()
+   if name=='company_publish_worker_claim_one':return 200,json.dumps({'id':p['p_attempt'],'company_id':company,'slug':'synthetic','snapshot':snapshot,'run_id':p['p_run']}).encode()
    if name=='company_publish_worker_heartbeat':return 200,b'true'
    if name=='company_publish_worker_register':self.registered=True;return 200,b'true'
    if name=='company_publish_worker_confirm_delivery':
@@ -31,14 +31,25 @@ class Transport:
   raise AssertionError(url)
 for mode in ['ok','readback','route','receipt_lost','receipt_denied']:
  transport=Transport(mode);worker=stage.StagingPublisher('fixture-secret',transport)
- try:result=worker.run_once()
+ attempt=str(uuid.uuid4())
+ if mode=='readback':
+  try:
+   worker.prepare(attempt)
+  except ValueError:
+   assert transport.failed and not transport.registered and not transport.public_checked
+  else:
+   raise AssertionError('corrupt object got integrity confirmation')
+  continue
+ prepared=worker.prepare(attempt)
+ assert prepared['status']=='integrity_verified' and prepared['attempt_id']==attempt
+ assert transport.registered and not transport.public_checked and transport.receipts==0
+ try:
+  public=worker.confirm_public(attempt,prepared['run_id'],prepared['slug'],prepared['revision'],prepared['index_sha256'])
  except ValueError:
-  assert mode in {'readback','route','receipt_denied'}
-  assert transport.failed == (mode!='receipt_denied')
+  assert mode in {'route','receipt_denied'}
   assert transport.receipts == (2 if mode=='receipt_denied' else 0)
-  if mode=='readback':assert not transport.registered
  else:
-  assert mode in {'ok','receipt_lost'} and result['status']=='published' and transport.registered and not transport.failed
+  assert mode in {'ok','receipt_lost'} and public['status']=='public_https_verified'
   assert transport.receipts == (2 if mode=='receipt_lost' else 1)
- assert transport.objects
- print('PASS actual renderer + staged transport '+mode+'; immutable uploads/readback/route/failure semantics')
+ assert not transport.failed
+ print('PASS distinct integrity and public HTTPS outcomes: '+mode)
