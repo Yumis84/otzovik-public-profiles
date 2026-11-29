@@ -53,7 +53,7 @@ class StagingPublisher:
      return body
     if payload['media']:self.media.export_media(payload,root/'media',fetch=fetch_image)
     src=root/'input.json';src.write_text(json.dumps(payload,ensure_ascii=False),encoding='utf-8')
-    heartbeat();subprocess.run([sys.executable,str(renderer or pathlib.Path(__file__).with_name('render-profile.py')),'--slug',payload['slug'],'--data',str(src),'--output',str(root/'render')],check=True,capture_output=True)
+    heartbeat();subprocess.run([sys.executable,str(renderer or pathlib.Path(__file__).with_name('render-profile.py')),'--slug',payload['slug'],'--data',str(src),'--output',str(root/'render')],check=True,capture_output=True,env={k:v for k,v in os.environ.items() if k!='OTZOVIK_STAGING_SERVICE_KEY'})
     artifact=root/'render'/payload['slug']
     if (root/'media').exists():(root/'media').rename(artifact/'media')
     if json.loads((artifact/'profile.json').read_text(encoding='utf-8'))!=payload:raise ValueError('rendered identity mismatch')
@@ -62,11 +62,11 @@ class StagingPublisher:
      heartbeat();raw=(artifact/name).read_bytes()
      if len(raw)>LIMIT:raise ValueError('artifact too large')
      object_name=job['company_id']+'/'+digest+'/'+name
-     upload=ORIGIN+'/storage/v1/object/'+BUCKET+'/'+object_name
+     upload=ORIGIN+'/storage/v1/object/'+BUCKET+'/'+urllib.parse.quote(object_name,safe='/')
      mime={'.html':'text/html','.css':'text/css','.json':'application/json','.md':'text/plain','.txt':'text/plain','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg','.webp':'image/webp'}[pathlib.Path(name).suffix]
      status,_=self.request(upload,'POST',raw,mime)
      if status not in (200,201,400,409):raise ValueError('artifact upload failed')
-     status,readback=self.request(ORIGIN+'/storage/v1/object/authenticated/'+BUCKET+'/'+object_name)
+     status,readback=self.request(ORIGIN+'/storage/v1/object/authenticated/'+BUCKET+'/'+urllib.parse.quote(object_name,safe='/'))
      if status!=200 or hashlib.sha256(readback).hexdigest()!=expected:raise ValueError('artifact readback mismatch')
     registering=True
     registered=self.rpc('company_publish_worker_register',dict(identity,p_manifest=manifest,p_digest=digest))
