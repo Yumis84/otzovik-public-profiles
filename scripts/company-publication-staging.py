@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Manual staging-only delivery adapter. Never schedules or deploys itself."""
-import argparse,re,hashlib,importlib.util,json,mimetypes,os,pathlib,subprocess,sys,tempfile,urllib.error,urllib.request,uuid
+import argparse,re,hashlib,importlib.util,json,mimetypes,os,pathlib,subprocess,sys,tempfile,urllib.error,urllib.parse,urllib.request,uuid
 ORIGIN='https://salmcnhexlftrgtiryyo.supabase.co'
 BUCKET='company-publication-artifacts-staging'
 ROUTE=ORIGIN+'/functions/v1/company-public-profile/'
@@ -48,7 +48,7 @@ class StagingPublisher:
    with tempfile.TemporaryDirectory(prefix='otzovik-company-staging-') as t:
     root=pathlib.Path(t);payload=json.loads(json.dumps(snapshot))
     def fetch_image(obj):
-     heartbeat();status,body=self.request(ORIGIN+'/storage/v1/object/authenticated/company-media/'+obj)
+     heartbeat();status,body=self.request(ORIGIN+'/storage/v1/object/authenticated/company-media/'+urllib.parse.quote(obj,safe='/'))
      if status!=200:raise ValueError('source image unavailable')
      return body
     if payload['media']:self.media.export_media(payload,root/'media',fetch=fetch_image)
