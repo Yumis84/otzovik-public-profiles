@@ -1,0 +1,17 @@
+name: P2-18 isolated publisher regression
+on:
+  push:
+    branches: [work2/p2-18-source-url]
+    paths: ['.github/workflows/p2-18-regression.yml', 'tests/company-publication-staging.py', 'scripts/company-publication-staging.py']
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m py_compile scripts/company-publication-staging.py
+      - run: python3 tests/company-publication-staging.py
