@@ -53,3 +53,26 @@ for mode in ['ok','readback','route','receipt_lost','receipt_denied']:
   assert transport.receipts == (2 if mode=='receipt_lost' else 1)
  assert not transport.failed
  print('PASS distinct integrity and public HTTPS outcomes: '+mode)
+
+# Exercise the actual nested source fetch callback, without network or renderer.
+class SourceProbe(Exception):pass
+class SourceTransport(Transport):
+ def __call__(self,url,method,headers,data):
+  if '/object/authenticated/company-media/' in url:
+   assert url==stage.ORIGIN+'/storage/v1/object/authenticated/company-media/'+company+'/photo/a%3Fb%23c%25d%20e.jpg'
+   assert headers['Authorization']=='Bearer fixture-secret'
+   self.source_checked=True
+   return 200,b'fixture'
+  return super().__call__(url,method,headers,data)
+probe=SourceTransport();probe.source_checked=False
+worker=stage.StagingPublisher('fixture-secret',probe)
+worker.worker.validate_snapshot=lambda _:None
+snapshot['media']=[{}]
+def export_probe(payload,root,fetch):
+ assert fetch(company+'/photo/a?b#c%d e.jpg')==b'fixture'
+ raise SourceProbe()
+worker.media.export_media=export_probe
+try:worker.prepare(str(uuid.uuid4()))
+except SourceProbe:assert probe.source_checked and probe.failed and not probe.registered
+else:raise AssertionError('probe did not execute')
+print('PASS source path encoding and staging authorization')
