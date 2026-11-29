@@ -39,6 +39,7 @@ class StagingPublisher:
   run=str(uuid.uuid4());job=self.rpc('company_publish_worker_claim',{'p_run':run})
   if job is None:return None
   attempt=str(uuid.UUID(job['id']));identity={'p_attempt':attempt,'p_run':run}
+  verified=False
   try:
    snapshot=job['snapshot'];self.worker.validate_snapshot(snapshot)
    if str(uuid.UUID(snapshot['id']))!=job['company_id'] or snapshot['slug']!=job['slug'] or len(snapshot['media'])>20:raise ValueError('invalid job scope')
@@ -72,9 +73,19 @@ class StagingPublisher:
     # Same public route used by the cabinet, without service credentials.
     status,public=self.request(ROUTE+job['slug']+'/',auth=False)
     if status!=200 or hashlib.sha256(public).hexdigest()!=manifest['index.html']:raise ValueError('public delivery verification failed')
+    verified=True
+    receipt=dict(identity,p_digest=digest,p_index_sha256=manifest['index.html'])
+    # A lost receipt response can be retried without invalidating a verified revision.
+    for retry in range(2):
+     try:
+      if self.rpc('company_publish_worker_confirm_delivery',receipt) is not True:
+       raise ValueError('delivery receipt rejected')
+      break
+     except (OSError,ValueError):
+      if retry:raise
     return {'attempt_id':attempt,'revision':digest,'public_url':ROUTE+job['slug']+'/','status':'published'}
   except Exception:
-   self.rpc('company_publish_worker_fail',identity)
+   if not verified:self.rpc('company_publish_worker_fail',identity)
    raise
 
 def main():
