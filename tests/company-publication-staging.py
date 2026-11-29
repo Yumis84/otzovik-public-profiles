@@ -76,3 +76,20 @@ try:worker.prepare(str(uuid.uuid4()))
 except SourceProbe:assert probe.source_checked and probe.failed and not probe.registered
 else:raise AssertionError('probe did not execute')
 print('PASS source path encoding and staging authorization')
+
+# Real renderer subprocess must not inherit the synthetic staging key.
+import os,tempfile
+snapshot['media']=[]
+previous=os.environ.get('OTZOVIK_STAGING_SERVICE_KEY')
+os.environ['OTZOVIK_STAGING_SERVICE_KEY']='fixture-secret'
+try:
+ with tempfile.TemporaryDirectory() as tmp:
+  renderer=pathlib.Path(tmp)/'probe.py'
+  renderer.write_text("import os,runpy\nassert 'OTZOVIK_STAGING_SERVICE_KEY' not in os.environ\nrunpy.run_path("+repr(str(root/'scripts/render-profile.py'))+",run_name='__main__')\n")
+  probe=Transport()
+  result=stage.StagingPublisher('fixture-secret',probe).prepare(str(uuid.uuid4()),renderer=renderer)
+  assert result['status']=='integrity_verified' and probe.registered
+finally:
+ if previous is None:os.environ.pop('OTZOVIK_STAGING_SERVICE_KEY',None)
+ else:os.environ['OTZOVIK_STAGING_SERVICE_KEY']=previous
+print('PASS renderer subprocess excludes staging key')
