@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Manual staging-only delivery adapter. Never schedules or deploys itself."""
-import argparse,hashlib,importlib.util,json,mimetypes,os,pathlib,subprocess,sys,tempfile,urllib.error,urllib.request,uuid
+import argparse,re,hashlib,importlib.util,json,mimetypes,os,pathlib,subprocess,sys,tempfile,urllib.error,urllib.request,uuid
 ORIGIN='https://salmcnhexlftrgtiryyo.supabase.co'
 BUCKET='company-publication-artifacts-staging'
 ROUTE=ORIGIN+'/functions/v1/company-public-profile/'
@@ -33,13 +33,13 @@ class StagingPublisher:
   status,body=self.request(ORIGIN+'/rest/v1/rpc/'+name,'POST',json.dumps(args).encode(),'application/json')
   if status!=200:raise ValueError('staging RPC failed: '+name)
   return json.loads(body)
- def run_once(self,renderer=None):
+ def prepare(self,attempt_id,renderer=None):
   status,body=self.request(ROUTE+'health',auth=False)
   if status!=200 or json.loads(body)!={'project_id':'salmcnhexlftrgtiryyo','protocol':'company-publication-v1'}:raise ValueError('staging route is not ready')
-  run=str(uuid.uuid4());job=self.rpc('company_publish_worker_claim',{'p_run':run})
+  run=str(uuid.uuid4());job=self.rpc('company_publish_worker_claim_one',{'p_attempt':str(uuid.UUID(attempt_id)),'p_run':run})
   if job is None:return None
   attempt=str(uuid.UUID(job['id']));identity={'p_attempt':attempt,'p_run':run}
-  verified=False
+  registering=False
   try:
    snapshot=job['snapshot'];self.worker.validate_snapshot(snapshot)
    if str(uuid.UUID(snapshot['id']))!=job['company_id'] or snapshot['slug']!=job['slug'] or len(snapshot['media'])>20:raise ValueError('invalid job scope')
@@ -68,30 +68,46 @@ class StagingPublisher:
      if status not in (200,201,400,409):raise ValueError('artifact upload failed')
      status,readback=self.request(ORIGIN+'/storage/v1/object/authenticated/'+BUCKET+'/'+object_name)
      if status!=200 or hashlib.sha256(readback).hexdigest()!=expected:raise ValueError('artifact readback mismatch')
+    registering=True
     registered=self.rpc('company_publish_worker_register',dict(identity,p_manifest=manifest,p_digest=digest))
     if registered is not True:raise ValueError('registration denied')
-    # Same public route used by the cabinet, without service credentials.
-    status,public=self.request(ROUTE+job['slug']+'/',auth=False)
-    if status!=200 or hashlib.sha256(public).hexdigest()!=manifest['index.html']:raise ValueError('public delivery verification failed')
-    verified=True
-    receipt=dict(identity,p_digest=digest,p_index_sha256=manifest['index.html'])
-    # A lost receipt response can be retried without invalidating a verified revision.
-    for retry in range(2):
-     try:
-      if self.rpc('company_publish_worker_confirm_delivery',receipt) is not True:
-       raise ValueError('delivery receipt rejected')
-      break
-     except (OSError,ValueError):
-      if retry:raise
-    return {'attempt_id':attempt,'revision':digest,'public_url':ROUTE+job['slug']+'/','status':'published'}
+    return {'attempt_id':attempt,'run_id':run,'slug':job['slug'],'revision':digest,
+            'index_sha256':manifest['index.html'],'status':'integrity_verified'}
   except Exception:
-   if not verified:self.rpc('company_publish_worker_fail',identity)
+   if not registering:self.rpc('company_publish_worker_fail',identity)
    raise
 
+ def confirm_public(self,attempt_id,run_id,slug,revision,index_sha256):
+  if not re.fullmatch(r'[a-z0-9][a-z0-9-]{1,61}[a-z0-9]',slug) or '--' in slug:
+   raise ValueError('invalid slug')
+  identity={'p_attempt':str(uuid.UUID(attempt_id)),'p_run':str(uuid.UUID(run_id))}
+  status,public=self.request(ROUTE+slug+'/',auth=False)
+  if status!=200 or hashlib.sha256(public).hexdigest()!=index_sha256:
+   raise ValueError('public HTTPS verification failed')
+  receipt=dict(identity,p_digest=revision,p_index_sha256=index_sha256)
+  for retry in range(2):
+   try:
+    if self.rpc('company_publish_worker_confirm_delivery',receipt) is not True:
+     raise ValueError('public delivery receipt rejected')
+    break
+   except (OSError,ValueError):
+    if retry:raise
+  return {'attempt_id':attempt_id,'revision':revision,'public_url':ROUTE+slug+'/','status':'public_https_verified'}
+
 def main():
- p=argparse.ArgumentParser(description=__doc__);p.parse_args()
- publisher=StagingPublisher(os.environ.get('OTZOVIK_STAGING_SERVICE_KEY'))
- try:print(json.dumps(publisher.run_once()))
- except Exception:raise SystemExit('Staging publication failed; inspect private operator diagnostics')
+ p=argparse.ArgumentParser(description=__doc__)
+ modes=p.add_subparsers(dest='mode',required=True)
+ prepare=modes.add_parser('prepare')
+ prepare.add_argument('attempt')
+ confirm=modes.add_parser('confirm-public')
+ for field in ('attempt','run','slug','revision','index_sha256'):confirm.add_argument(field)
+ args=p.parse_args()
+ try:
+  publisher=StagingPublisher(os.environ.get('OTZOVIK_STAGING_SERVICE_KEY'))
+  result=(publisher.prepare(args.attempt) if args.mode=='prepare' else
+          publisher.confirm_public(args.attempt,args.run,args.slug,args.revision,args.index_sha256))
+  if result is None:raise ValueError('attempt is not queued')
+  print(json.dumps(result))
+ except Exception:raise SystemExit('Staging publication step failed; inspect private operator diagnostics')
 
 if __name__=='__main__':main()
